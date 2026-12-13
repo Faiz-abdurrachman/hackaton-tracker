@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   ClipboardCheck,
+  Clock,
   Copy,
   ExternalLink,
   Globe,
@@ -18,7 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { ComponentType } from "react";
-import { getDeadlineInfo } from "@/lib/smart-parse";
+import { getDeadlineInfo, getNextTimelineStep } from "@/lib/smart-parse";
 import {
   HackathonItem,
   HackathonLink,
@@ -90,6 +91,13 @@ const LINK_STYLE: Record<
   },
 };
 
+function badgeToneClass(tone: "urgent" | "soon" | "calm" | "passed") {
+  if (tone === "urgent") return "jelly-badge-rose";
+  if (tone === "soon") return "jelly-badge-amber";
+  if (tone === "passed") return "jelly-badge-neutral opacity-75";
+  return "jelly-badge-mint";
+}
+
 export function HackathonCard({
   item,
   onStatusChange,
@@ -99,11 +107,14 @@ export function HackathonCard({
   onCopyUrl,
 }: HackathonCardProps) {
   const [statusOpen, setStatusOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
 
   const statusMeta = STATUS_MAP[item.status] ?? STATUS_MAP.not_registered;
   const deadline = getDeadlineInfo(item.deadline);
+  const timeline = item.timeline ?? [];
+  const nextStep = getNextTimelineStep(timeline);
 
   const handleCopy = (link: HackathonLink) => {
     onCopyUrl(link.url, link.label);
@@ -125,22 +136,14 @@ export function HackathonCard({
 
             {deadline && (
               <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium font-mono-num ${
-                  deadline.tone === "urgent"
-                    ? "jelly-badge-rose"
-                    : deadline.tone === "soon"
-                    ? "jelly-badge-amber"
-                    : deadline.tone === "passed"
-                    ? "jelly-badge-neutral opacity-75"
-                    : "jelly-badge-mint"
-                }`}
-                title={`Deadline: ${deadline.formattedDate}`}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold font-mono-num ${badgeToneClass(
+                  deadline.tone
+                )}`}
+                title={`Deadline pendaftaran: ${deadline.formattedDate}`}
               >
                 <CalendarClock className="w-3 h-3 shrink-0" />
-                <span>{deadline.label}</span>
-                <span className="opacity-70 hidden sm:inline">
-                  · {deadline.formattedDate}
-                </span>
+                <span>Daftar: {deadline.formattedDate}</span>
+                <span>· {deadline.label}</span>
               </span>
             )}
           </div>
@@ -255,9 +258,109 @@ export function HackathonCard({
           )}
         </div>
 
+        {/* Collapsible Timeline & Next Milestone Strip */}
+        {timeline.length > 0 && (
+          <div className="liquid-subcard overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setTimelineOpen((v) => !v)}
+              aria-expanded={timelineOpen}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-white/25 transition-colors"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                {nextStep ? (
+                  <div className="flex items-center gap-1.5 min-w-0 text-[12.5px]">
+                    <span className="font-semibold text-[var(--ink-primary)] truncate">
+                      {nextStep.step.title}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold font-mono-num ${badgeToneClass(
+                        nextStep.info.tone
+                      )}`}
+                    >
+                      {nextStep.info.label}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                    Timeline ({timeline.length} tahap)
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0 text-[11.5px] text-[var(--ink-tertiary)]">
+                <span className="hidden sm:inline font-mono-num">
+                  {timeline.length} tahap
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                    timelineOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </div>
+            </button>
+
+            {timelineOpen && (
+              <div className="px-3.5 pb-3 pt-1 border-t liquid-divider space-y-2.5">
+                {timeline.map((step, idx) => {
+                  const info = getDeadlineInfo(step.date);
+                  const isNext = nextStep?.step.id === step.id;
+                  const isPassed = Boolean(step.done) || info?.tone === "passed";
+
+                  return (
+                    <div key={step.id} className="relative flex items-start gap-2.5">
+                      {/* Vertical connector line */}
+                      {idx < timeline.length - 1 && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute left-[5px] top-3.5 bottom-[-12px] w-px bg-black/10 dark:bg-white/10"
+                        />
+                      )}
+
+                      {/* Status dot */}
+                      <span
+                        className={`mt-1.5 h-2.5 w-2.5 rounded-full shrink-0 ${
+                          isNext
+                            ? "bg-[var(--accent)] ring-4 ring-[var(--accent)]/20"
+                            : isPassed
+                            ? "bg-teal-500/70"
+                            : "bg-slate-400/50"
+                        }`}
+                      />
+
+                      <div className="min-w-0 flex-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                        <span
+                          className={`text-[12.5px] leading-snug ${
+                            isNext
+                              ? "font-semibold text-[var(--ink-primary)]"
+                              : isPassed
+                              ? "text-[var(--ink-tertiary)] line-through"
+                              : "text-[var(--ink-secondary)]"
+                          }`}
+                        >
+                          {step.title}
+                        </span>
+                        <span className="text-[11.5px] font-mono-num text-[var(--ink-tertiary)] whitespace-nowrap">
+                          {step.dateLabel || info?.formattedDate || "TBD"}
+                          {info && !isPassed && (
+                            <span className="ml-1 font-semibold text-[var(--accent)]">
+                              ({info.label})
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Notes Cushion */}
         {item.notes && (
-          <p className="liquid-subcard px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--ink-secondary)]">
+          <p className="text-[13px] leading-relaxed text-[var(--ink-secondary)]">
             {item.notes}
           </p>
         )}

@@ -2,8 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowRight,
+  CalendarClock,
   Cloud,
   CloudOff,
+  ExternalLink,
+  LayoutGrid,
   Moon,
   Plus,
   RefreshCw,
@@ -20,7 +24,7 @@ import {
   HackathonModal,
 } from "@/components/HackathonModal";
 import { LiquidBackdrop } from "@/components/LiquidBackdrop";
-import { makeId } from "@/lib/smart-parse";
+import { getDeadlineInfo, makeId } from "@/lib/smart-parse";
 import {
   HackathonItem,
   HackathonStatus,
@@ -28,6 +32,7 @@ import {
 } from "@/types/hackathon";
 
 type FilterTab = "all" | HackathonStatus;
+type ViewMode = "cards" | "timeline";
 
 const FILTER_TABS: { id: FilterTab; label: string }[] = [
   { id: "all", label: "Semua" },
@@ -40,10 +45,27 @@ const FILTER_TABS: { id: FilterTab; label: string }[] = [
 const LOCAL_CACHE_KEY = "hacktrack_items_v1";
 const THEME_KEY = "hacktrack_theme";
 
+interface MasterTimelineEntry {
+  key: string;
+  item: HackathonItem;
+  stepTitle: string;
+  date?: string;
+  dateLabel?: string;
+  isRegistrationDeadline: boolean;
+  deadlineInfo: ReturnType<typeof getDeadlineInfo>;
+}
+
 interface TrackerAppProps {
   initialItems: HackathonItem[];
   initialStorageMode: "gist" | "local";
   initialUpdatedAt: string;
+}
+
+function toneBadgeClass(tone?: "urgent" | "soon" | "calm" | "passed") {
+  if (tone === "urgent") return "jelly-badge-rose";
+  if (tone === "soon") return "jelly-badge-amber";
+  if (tone === "passed") return "jelly-badge-neutral opacity-75";
+  return "jelly-badge-mint";
 }
 
 export function TrackerApp({
@@ -62,6 +84,7 @@ export function TrackerApp({
     "idle" | "syncing" | "saving" | "error"
   >("idle");
 
+  const [viewMode, setViewMode] = useState<ViewMode>("cards");
   const [activeTab, setActiveTab] = useState<FilterTab>("all");
   const [query, setQuery] = useState("");
   const [dark, setDark] = useState(false);
@@ -83,18 +106,16 @@ export function TrackerApp({
     }, 2400);
   }, []);
 
-  // Sync theme state with initial inline script
   useEffect(() => {
     setDark(document.documentElement.classList.contains("dark-liquid"));
   }, []);
 
-  // If running in local-only fallback mode, hydrate from localStorage if available
   useEffect(() => {
     if (initialStorageMode !== "local") {
       try {
         localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(initialItems));
       } catch {
-        // ignore storage quota errors
+        // ignore quota errors
       }
       return;
     }
@@ -146,7 +167,6 @@ export function TrackerApp({
     [persistLocalCache, showToast]
   );
 
-  // Quietly refresh when user switches back to tab (e.g., added on HP then opened Laptop)
   useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState === "visible" && storageMode === "gist") {
@@ -191,7 +211,7 @@ export function TrackerApp({
     };
   }, [items]);
 
-  // Filtered & sorted list
+  // Filtered & sorted cards
   const visibleItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     const filtered = items.filter((item) => {
@@ -202,6 +222,7 @@ export function TrackerApp({
         item.organizer ?? "",
         item.category,
         item.notes ?? "",
+        ...(item.timeline ?? []).map((t) => `${t.title} ${t.dateLabel ?? ""}`),
         ...item.links.map((l) => `${l.label} ${l.url}`),
       ]
         .join(" ")
@@ -210,26 +231,117 @@ export function TrackerApp({
     });
 
     return [...filtered].sort((a, b) => {
-      // Completed items naturally drift below active ones in "Semua" view
       if (activeTab === "all") {
         const aDone = a.status === "completed" ? 1 : 0;
         const bDone = b.status === "completed" ? 1 : 0;
         if (aDone !== bDone) return aDone - bDone;
       }
-      // Pinned items first
       const aPin = a.pinned ? 1 : 0;
       const bPin = b.pinned ? 1 : 0;
       if (aPin !== bPin) return bPin - aPin;
 
-      // Nearest deadline next (when both have deadlines)
       if (a.deadline && b.deadline && a.deadline !== b.deadline) {
         return a.deadline.localeCompare(b.deadline);
       }
 
-      // Most recently updated first
       return b.updatedAt.localeCompare(a.updatedAt);
     });
   }, [items, activeTab, query]);
+
+  // Master chronological timeline across all visible competitions
+  const masterTimeline = useMemo(() => {
+    const upcoming: MasterTimelineEntry[] = [];
+    const tbd: MasterTimelineEntry[] = [];
+    const passed: MasterTimelineEntry[] = [];
+
+    for (const item of visibleItems) {
+      if (item.status === "completed") continue;
+      const steps = item.timeline ?? [];
+
+      if (steps.length > 0) {
+        let hasDeadlineStep = false;
+        for (const step of steps) {
+          const isReg =
+            Boolean(item.deadline && step.date === item.deadline) ||
+            /(daftar|registrasi|proposal)/i.test(step.title);
+          if (item.deadline && step.date === item.deadline) {
+            hasDeadlineStep = true;
+          }
+          const info = getDeadlineInfo(step.date);
+          const entry: MasterTimelineEntry = {
+            key: `${item.id}-${step.id}`,
+            item,
+            stepTitle: step.title,
+            date: step.date,
+            dateLabel: step.dateLabel,
+            isRegistrationDeadline: isReg,
+            deadlineInfo: info,
+          };
+          if (!info) tbd.push(entry);
+          else if (info.diffDays < 0 || step.done) passed.push(entry);
+          else upcoming.push(entry);
+        }
+
+        if (item.deadline && !hasDeadlineStep) {
+          const info = getDeadlineInfo(item.deadline);
+          const entry: MasterTimelineEntry = {
+            key: `${item.id}-deadline`,
+            item,
+            stepTitle: "Deadline Pendaftaran",
+            date: item.deadline,
+            isRegistrationDeadline: true,
+            deadlineInfo: info,
+          };
+          if (info && info.diffDays >= 0) upcoming.push(entry);
+          else if (info) passed.push(entry);
+        }
+      } else if (item.deadline) {
+        const info = getDeadlineInfo(item.deadline);
+        const entry: MasterTimelineEntry = {
+          key: `${item.id}-deadline`,
+          item,
+          stepTitle: "Deadline Pendaftaran",
+          date: item.deadline,
+          isRegistrationDeadline: true,
+          deadlineInfo: info,
+        };
+        if (info && info.diffDays >= 0) upcoming.push(entry);
+        else if (info) passed.push(entry);
+      }
+    }
+
+    upcoming.sort((a, b) => (a.date ?? "9999").localeCompare(b.date ?? "9999"));
+    passed.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+
+    return { upcoming, tbd, passed };
+  }, [visibleItems]);
+
+  // Soonest upcoming milestone across ALL active competitions (for hero ribbon)
+  const soonestAgenda = useMemo(() => {
+    let best: {
+      item: HackathonItem;
+      title: string;
+      date: string;
+      info: NonNullable<ReturnType<typeof getDeadlineInfo>>;
+    } | null = null;
+
+    for (const item of items) {
+      if (item.status === "completed") continue;
+      const candidates: { title: string; date?: string }[] = [
+        ...(item.timeline ?? []).map((t) => ({ title: t.title, date: t.date })),
+        ...(item.deadline ? [{ title: "Deadline Daftar", date: item.deadline }] : []),
+      ];
+      for (const c of candidates) {
+        if (!c.date) continue;
+        const info = getDeadlineInfo(c.date);
+        if (!info || info.diffDays < 0) continue;
+        if (!best || info.diffDays < best.info.diffDays) {
+          best = { item, title: c.title, date: c.date, info };
+        }
+      }
+    }
+    return best;
+  }, [items]);
 
   // CRUD Mutations (Optimistic UI + Background Cloud Gist Sync)
   const handleSaveForm = async (payload: HackathonFormPayload) => {
@@ -247,11 +359,14 @@ export function TrackerApp({
       setSyncState("saving");
 
       try {
-        const res = await fetch(`/api/hackathons/${encodeURIComponent(editingItem.id)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
+        const res = await fetch(
+          `/api/hackathons/${encodeURIComponent(editingItem.id)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          }
+        );
         if (res.ok) {
           const data = (await res.json()) as {
             items?: HackathonItem[];
@@ -472,7 +587,6 @@ export function TrackerApp({
 
           {/* Right Action Controls (Generous breathing room on 390px!) */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Cloud Sync & Backup Pill */}
             <button
               type="button"
               onClick={() => setBackupOpen(true)}
@@ -502,7 +616,6 @@ export function TrackerApp({
               </span>
             </button>
 
-            {/* Theme Toggle */}
             <button
               type="button"
               onClick={toggleTheme}
@@ -517,7 +630,6 @@ export function TrackerApp({
               )}
             </button>
 
-            {/* Primary Agar-Agar CTA */}
             <button
               type="button"
               onClick={openCreateModal}
@@ -533,7 +645,7 @@ export function TrackerApp({
 
       {/* Main Centered Canvas */}
       <main className="flex-1 w-full max-w-[1120px] mx-auto px-4 sm:px-6 pt-5 pb-24 sm:py-7 space-y-5">
-        {/* Compact Hero + 3 Clickable Stat Cushions */}
+        {/* Compact Hero + 3 Clickable Stat Cushions + Nearest Agenda Strip */}
         <section className="liquid-glass p-4 sm:p-6">
           <div className="relative z-10 flex flex-col gap-4">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
@@ -542,15 +654,40 @@ export function TrackerApp({
                   Hackathon & Lomba
                 </h1>
                 <p className="text-[13.5px] sm:text-[14.5px] text-[var(--ink-secondary)] mt-1">
-                  Semua link pendaftaran, grup WA, dan status ikut dalam satu tempat.
+                  Link pendaftaran, deadline, timeline, dan status ikut dalam satu tempat.
                 </p>
               </div>
-              <span className="inline-flex items-center self-start sm:self-auto gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium jelly-badge-neutral font-mono-num">
-                <span>Total {stats.total} catatan</span>
-              </span>
+
+              {/* View Switcher Pill (Kartu | Timeline) */}
+              <div className="liquid-well rounded-full p-1 inline-flex items-center self-start sm:self-auto gap-1">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("cards")}
+                  className={`jelly-interactive rounded-full px-3 py-1.5 text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                    viewMode === "cards"
+                      ? "liquid-tab-bubble text-[var(--ink-primary)] font-semibold"
+                      : "text-[var(--ink-secondary)]"
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>Kartu</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("timeline")}
+                  className={`jelly-interactive rounded-full px-3 py-1.5 text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                    viewMode === "timeline"
+                      ? "liquid-tab-bubble text-[var(--ink-primary)] font-semibold"
+                      : "text-[var(--ink-secondary)]"
+                  }`}
+                >
+                  <CalendarClock className="w-3.5 h-3.5" />
+                  <span>Timeline</span>
+                </button>
+              </div>
             </div>
 
-            {/* 3 Stat Cushions (Clickable Quick Filter — Zero Truncation on 390px!) */}
+            {/* 3 Stat Cushions */}
             <div className="grid grid-cols-3 gap-2 sm:gap-3.5">
               <button
                 type="button"
@@ -624,13 +761,44 @@ export function TrackerApp({
                 </div>
               </button>
             </div>
+
+            {/* Nearest Upcoming Agenda Ribbon */}
+            {soonestAgenda && viewMode === "cards" && (
+              <button
+                type="button"
+                onClick={() => setViewMode("timeline")}
+                className="liquid-subcard jelly-tile px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold font-mono-num ${toneBadgeClass(
+                      soonestAgenda.info.tone
+                    )}`}
+                  >
+                    {soonestAgenda.info.label}
+                  </span>
+                  <div className="min-w-0 text-[12.5px] sm:text-[13px] truncate">
+                    <span className="font-semibold text-[var(--ink-primary)]">
+                      {soonestAgenda.title}
+                    </span>
+                    <span className="text-[var(--ink-secondary)]">
+                      {" "}
+                      · {soonestAgenda.item.name} ({soonestAgenda.info.formattedDate})
+                    </span>
+                  </div>
+                </div>
+                <span className="shrink-0 inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--accent)] whitespace-nowrap">
+                  <span className="hidden sm:inline">Lihat Timeline</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </span>
+              </button>
+            )}
           </div>
         </section>
 
         {/* Filter Tabs + Search Toolbar */}
         <section className="liquid-glass rounded-[22px] p-2.5 sm:p-3">
           <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-            {/* Segmented Liquid Well Tabs */}
             <nav
               aria-label="Filter status lomba"
               className="liquid-well rounded-full p-1 flex items-center gap-1 overflow-x-auto no-scrollbar"
@@ -668,14 +836,13 @@ export function TrackerApp({
               })}
             </nav>
 
-            {/* Search Input */}
             <div className="relative w-full lg:w-72 shrink-0">
               <Search className="w-4 h-4 text-[var(--ink-tertiary)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Cari nama lomba, link, catatan..."
+                placeholder="Cari lomba, jadwal, link..."
                 aria-label="Cari lomba"
                 className="liquid-input w-full rounded-full pl-9 pr-9 py-2 text-[13px]"
               />
@@ -693,70 +860,211 @@ export function TrackerApp({
           </div>
         </section>
 
-        {/* Cards Grid */}
-        {visibleItems.length > 0 ? (
-          <section
-            aria-label="Daftar hackathon dan lomba"
-            className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5"
-          >
-            {visibleItems.map((item) => (
-              <HackathonCard
-                key={item.id}
-                item={item}
-                onStatusChange={handleStatusChange}
-                onTogglePin={handleTogglePin}
-                onEdit={openEditModal}
-                onDelete={handleDelete}
-                onCopyUrl={handleCopyUrl}
-              />
-            ))}
-          </section>
-        ) : (
-          <section className="liquid-glass p-8 sm:p-10 text-center">
-            <div className="relative z-10 max-w-sm mx-auto space-y-3">
-              <div className="mx-auto w-12 h-12 rounded-full jelly-badge-accent flex items-center justify-center">
-                <Sparkles className="w-5 h-5" />
-              </div>
-              <h2 className="text-[17px] font-semibold text-[var(--ink-primary)]">
-                {query
-                  ? "Tidak ada lomba yang cocok"
-                  : activeTab === "all"
-                  ? "Belum ada catatan lomba"
-                  : "Belum ada lomba di status ini"}
-              </h2>
-              <p className="text-[13.5px] text-[var(--ink-secondary)]">
-                {query
-                  ? "Coba kata kunci lain atau bersihkan filter pencarian."
-                  : "Tambahkan link IG, pendaftaran, atau tempel catatan langsung dari HP."}
-              </p>
-              <div className="pt-1 flex items-center justify-center gap-2">
-                {(query || activeTab !== "all") && (
+        {/* VIEW 1: Cards Grid */}
+        {viewMode === "cards" ? (
+          visibleItems.length > 0 ? (
+            <section
+              aria-label="Daftar hackathon dan lomba"
+              className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5"
+            >
+              {visibleItems.map((item) => (
+                <HackathonCard
+                  key={item.id}
+                  item={item}
+                  onStatusChange={handleStatusChange}
+                  onTogglePin={handleTogglePin}
+                  onEdit={openEditModal}
+                  onDelete={handleDelete}
+                  onCopyUrl={handleCopyUrl}
+                />
+              ))}
+            </section>
+          ) : (
+            <section className="liquid-glass p-8 sm:p-10 text-center">
+              <div className="relative z-10 max-w-sm mx-auto space-y-3">
+                <div className="mx-auto w-12 h-12 rounded-full jelly-badge-accent flex items-center justify-center">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <h2 className="text-[17px] font-semibold text-[var(--ink-primary)]">
+                  {query
+                    ? "Tidak ada lomba yang cocok"
+                    : activeTab === "all"
+                    ? "Belum ada catatan lomba"
+                    : "Belum ada lomba di status ini"}
+                </h2>
+                <p className="text-[13.5px] text-[var(--ink-secondary)]">
+                  {query
+                    ? "Coba kata kunci lain atau bersihkan filter pencarian."
+                    : "Tempel link IG atau website pendaftaran buat otomatis deteksi jadwalnya."}
+                </p>
+                <div className="pt-1 flex items-center justify-center gap-2">
+                  {(query || activeTab !== "all") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuery("");
+                        setActiveTab("all");
+                      }}
+                      className="jelly-interactive jelly-btn-glass rounded-full px-4 py-2 text-[13px] font-medium cursor-pointer"
+                    >
+                      Tampilkan Semua
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setQuery("");
-                      setActiveTab("all");
-                    }}
-                    className="jelly-interactive jelly-btn-glass rounded-full px-4 py-2 text-[13px] font-medium cursor-pointer"
+                    onClick={openCreateModal}
+                    className="jelly-interactive jelly-btn-primary rounded-full px-5 py-2 text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    Tampilkan Semua
+                    <Plus className="w-4 h-4 relative z-10" />
+                    <span className="relative z-10">Tambah Lomba</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={openCreateModal}
-                  className="jelly-interactive jelly-btn-primary rounded-full px-5 py-2 text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4 relative z-10" />
-                  <span className="relative z-10">Tambah Lomba</span>
-                </button>
+                </div>
               </div>
-            </div>
+            </section>
+          )
+        ) : (
+          /* VIEW 2: Master Chronological Timeline Across All Competitions */
+          <section aria-label="Jadwal dan timeline seluruh lomba" className="space-y-5">
+            {masterTimeline.upcoming.length > 0 ? (
+              <div className="liquid-glass p-5 sm:p-6">
+                <div className="relative z-10 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-[17px] sm:text-[18px] font-semibold text-[var(--ink-primary)]">
+                        Jadwal & Deadline Mendatang
+                      </h2>
+                      <p className="text-[12.5px] text-[var(--ink-secondary)]">
+                        Diurutkan dari tanggal terdekat di semua lomba aktif
+                      </p>
+                    </div>
+                    <span className="jelly-badge-accent rounded-full px-3 py-1 text-[11.5px] font-semibold font-mono-num">
+                      {masterTimeline.upcoming.length} agenda
+                    </span>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {masterTimeline.upcoming.map((entry) => {
+                      const statusMeta =
+                        STATUS_MAP[entry.item.status] ?? STATUS_MAP.not_registered;
+                      const primaryLink =
+                        entry.item.links.find((l) => l.kind === "register") ??
+                        entry.item.links[0];
+
+                      return (
+                        <div
+                          key={entry.key}
+                          className="liquid-subcard p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            {/* Countdown Pill */}
+                            <div className="flex flex-col items-center shrink-0 min-w-[66px]">
+                              <span
+                                className={`w-full text-center rounded-full px-2.5 py-1 text-[12px] font-bold font-mono-num ${toneBadgeClass(
+                                  entry.deadlineInfo?.tone
+                                )}`}
+                              >
+                                {entry.deadlineInfo?.label}
+                              </span>
+                              <span className="text-[11px] font-mono-num text-[var(--ink-tertiary)] mt-1 whitespace-nowrap">
+                                {entry.deadlineInfo?.formattedDate}
+                              </span>
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <h3 className="text-[14.5px] font-semibold text-[var(--ink-primary)] leading-snug">
+                                  {entry.stepTitle}
+                                </h3>
+                                {entry.isRegistrationDeadline && (
+                                  <span className="jelly-badge-amber rounded-full px-2 py-0.5 text-[10.5px] font-semibold">
+                                    Pendaftaran
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[12.5px] text-[var(--ink-secondary)]">
+                                <span className="font-medium text-[var(--ink-primary)]/85">
+                                  {entry.item.name}
+                                </span>
+                                {entry.dateLabel && (
+                                  <span className="text-[var(--ink-tertiary)] font-mono-num text-[11.5px]">
+                                    · {entry.dateLabel}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pl-[78px] sm:pl-0">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-semibold whitespace-nowrap ${statusMeta.badgeClass}`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`}
+                              />
+                              <span>{statusMeta.label}</span>
+                            </span>
+
+                            {primaryLink && (
+                              <a
+                                href={primaryLink.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="jelly-interactive jelly-btn-glass rounded-full px-3 py-1 text-[12px] font-medium inline-flex items-center gap-1 text-[var(--ink-primary)] whitespace-nowrap"
+                              >
+                                <span>Buka</span>
+                                <ExternalLink className="w-3 h-3 opacity-60" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="liquid-glass p-8 text-center">
+                <p className="relative z-10 text-[14px] text-[var(--ink-secondary)]">
+                  Belum ada jadwal mendatang. Edit lomba untuk menambahkan deadline atau timeline.
+                </p>
+              </div>
+            )}
+
+            {/* TBD / Upcoming Stages without exact date yet */}
+            {masterTimeline.tbd.length > 0 && (
+              <div className="liquid-glass p-5 sm:p-6">
+                <div className="relative z-10 space-y-3">
+                  <h3 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                    Tahap Berikutnya (Tanggal Menyusul)
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {masterTimeline.tbd.map((entry) => (
+                      <div
+                        key={entry.key}
+                        className="liquid-subcard px-3.5 py-3 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-semibold text-[var(--ink-primary)] truncate">
+                            {entry.stepTitle}
+                          </p>
+                          <p className="text-[12px] text-[var(--ink-secondary)] truncate">
+                            {entry.item.name}
+                          </p>
+                        </div>
+                        <span className="jelly-badge-neutral rounded-full px-2.5 py-0.5 text-[11px] font-mono-num shrink-0">
+                          {entry.dateLabel || "TBD"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </section>
         )}
       </main>
 
-      {/* Mobile Floating Quick-Add Agar-Agar Pill (wrapped in fixed div so ::after gloss works cleanly!) */}
+      {/* Mobile Floating Quick-Add Agar-Agar Pill */}
       <div className="sm:hidden fixed bottom-5 right-4 z-30">
         <button
           type="button"

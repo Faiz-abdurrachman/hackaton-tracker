@@ -5,6 +5,7 @@ import {
   HackathonStatus,
   LINK_KIND_LABELS,
   LinkKind,
+  TimelineStep,
 } from "@/types/hackathon";
 
 const VALID_STATUSES = new Set<HackathonStatus>([
@@ -61,6 +62,37 @@ export function sanitizeLinks(rawLinks: unknown): HackathonLink[] {
   return results;
 }
 
+export function sanitizeTimeline(rawTimeline: unknown): TimelineStep[] {
+  if (!Array.isArray(rawTimeline)) return [];
+  const results: TimelineStep[] = [];
+
+  for (const raw of rawTimeline) {
+    if (!raw || typeof raw !== "object") continue;
+    const step = raw as Partial<TimelineStep>;
+    const title =
+      typeof step.title === "string" ? step.title.trim().slice(0, 90) : "";
+    if (!title) continue;
+
+    results.push({
+      id:
+        typeof step.id === "string" && step.id.trim()
+          ? step.id.trim().slice(0, 48)
+          : makeId("tl"),
+      title,
+      date: sanitizeDate(step.date),
+      dateLabel:
+        typeof step.dateLabel === "string" && step.dateLabel.trim()
+          ? step.dateLabel.trim().slice(0, 48)
+          : undefined,
+      done: Boolean(step.done),
+    });
+
+    if (results.length >= 20) break;
+  }
+
+  return results;
+}
+
 export function sanitizeStatus(raw: unknown): HackathonStatus {
   if (typeof raw === "string" && VALID_STATUSES.has(raw as HackathonStatus)) {
     return raw as HackathonStatus;
@@ -81,8 +113,13 @@ export function buildNewItem(payload: unknown): HackathonItem | null {
   if (!name) return null;
 
   const now = new Date().toISOString();
+  const timeline = sanitizeTimeline(data.timeline);
+
   return {
-    id: typeof data.id === "string" && data.id.trim() ? data.id.trim().slice(0, 64) : makeId("evt"),
+    id:
+      typeof data.id === "string" && data.id.trim()
+        ? data.id.trim().slice(0, 64)
+        : makeId("evt"),
     name,
     organizer:
       typeof data.organizer === "string" && data.organizer.trim()
@@ -95,6 +132,7 @@ export function buildNewItem(payload: unknown): HackathonItem | null {
     status: sanitizeStatus(data.status),
     deadline: sanitizeDate(data.deadline),
     eventDate: sanitizeDate(data.eventDate),
+    timeline: timeline.length > 0 ? timeline : undefined,
     links: sanitizeLinks(data.links),
     notes:
       typeof data.notes === "string" && data.notes.trim()
@@ -137,6 +175,10 @@ export function mergePatchItem(
   }
   if ("eventDate" in data) {
     next.eventDate = sanitizeDate(data.eventDate);
+  }
+  if ("timeline" in data) {
+    const cleaned = sanitizeTimeline(data.timeline);
+    next.timeline = cleaned.length > 0 ? cleaned : undefined;
   }
   if ("links" in data) {
     next.links = sanitizeLinks(data.links);
